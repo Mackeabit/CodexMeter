@@ -70,10 +70,7 @@ internal static class TaskbarNative
 internal sealed class TaskbarHost : Forms.NativeWindow, IDisposable
 {
     private IntPtr parent;
-    private Snapshot? snapshot;
-    private bool stale;
-    private ClaudeReading? claude;
-    private bool? claudeStale;
+    private MeterState state = new(null, false, null);
     private float scale = 1;
     private bool pointerInside;
     private int lastWidth, lastHeight;
@@ -94,9 +91,9 @@ internal sealed class TaskbarHost : Forms.NativeWindow, IDisposable
         menu.Items.Add("새로고침", null, (_, _) => refresh());
         menu.Items.Add("작업표시줄 표시 끄기", null, (_, _) => disable());
     }
-    public void Update(Snapshot? value, bool old, ClaudeReading? claudeValue, bool? claudeOld = null)
+    public void Update(MeterState value)
     {
-        snapshot = value; stale = old; claude = claudeValue; claudeStale = claudeOld;
+        state = value;
         var bar = TaskbarNative.FindWindow("Shell_TrayWnd", null);
         if (bar == IntPtr.Zero) { hover?.Hide(); Status = "다시 연결 대기 중"; return; }
         if (bar != parent || Handle == IntPtr.Zero || !TaskbarNative.IsWindow(Handle))
@@ -110,7 +107,7 @@ internal sealed class TaskbarHost : Forms.NativeWindow, IDisposable
         }
         scale = Math.Max(1, TaskbarNative.GetDpiForWindow(bar) / 96f);
         hover ??= new UsageToolTip(Handle);
-        hover.Update(HoverText(snapshot, stale, claude, DateTimeOffset.Now, claudeStale));
+        hover.Update(state.HoverText(DateTimeOffset.Now));
         if (occupancy?.IsCompleted == true)
         {
             if (occupancy.IsCompletedSuccessfully) { occupied = occupancy.Result.Length > 0 ? occupancy.Result : null; scanTime = DateTime.UtcNow; }
@@ -126,11 +123,11 @@ internal sealed class TaskbarHost : Forms.NativeWindow, IDisposable
         TaskbarNative.GetClientRect(bar, out var client);
         var notify = TaskbarNative.FindWindowEx(bar, IntPtr.Zero, "TrayNotifyWnd", null);
         TaskbarNative.GetWindowRect(notify, out var notification);
-        int width = (int)Math.Round(RingArtwork.PreferredWidth * scale);
+        int count = ServiceChoice.Each(state.Show).Count();
         int height = (int)Math.Round(Math.Min(44 * scale, Math.Max(30 * scale, client.Bounds.Height - 4 * scale)));
         var obstacles = occupied?.Where(r => r.IntersectsWith(screen.Bounds)).Select(r => new Rectangle(r.X - screen.Left, r.Y - screen.Top, r.Width, r.Height)).ToArray();
         int right = notify == IntPtr.Zero ? 0 : notification.Left - screen.Left - (int)(6 * scale);
-        var position = FindMeterSpace(client.Bounds, obstacles, right, scale, height);
+        var position = FindMeterSpace(client.Bounds, obstacles, right, scale, height, count);
         if (position == null || DateTime.UtcNow - scanTime > TimeSpan.FromSeconds(10))
         {
             hover.Hide();
@@ -141,25 +138,27 @@ internal sealed class TaskbarHost : Forms.NativeWindow, IDisposable
         var p = position.Value;
         TaskbarNative.SetWindowPos(Handle, IntPtr.Zero, p.X, p.Y, p.Width, p.Height, 0x0010 | 0x0040);
         Present(p.Width, p.Height);
-        Status = p.Width >= (int)Math.Round(RingArtwork.WideWidth * scale) ? "표시 중"
-            : p.Width < width ? "표시 중 · 공간이 좁아 리셋 안내 생략" : "표시 중 · 공간이 좁아 간단히 표시";
+        Status = RingArtwork.TierFor(p.Width / scale, p.Height / scale, scale, count) switch
+        {
+            MeterTier.Full => "표시 중",
+            MeterTier.Short => "표시 중 · 공간이 좁아 남은 시간을 짧게 표시",
+            MeterTier.Brief => "표시 중 · 공간이 좁아 링 숫자의 한도만 표시",
+            MeterTier.Token => "표시 중 · 공간이 좁아 간단히 표시",
+            _ => "표시 중 · 공간이 좁아 링만 표시",
+        };
     }
-    // The full layout (both rows with words and the time left) comes first: it takes the nearest free gap that fits it,
-    // scanning from the notification area leftwards, even if that is not right beside the tray. Only when no gap on
-    // the taskbar fits it does the meter fall back to the short token, then rings only, in the gap beside the tray.
-    internal static Rectangle? FindMeterSpace(Rectangle area, Rectangle[]? obstacles, int right, float scale, int height)
+    // Every layout, from the most detailed down, looks for a free gap on the whole taskbar, scanning from the notification
+    // area leftwards. Windows 11 centers the app buttons, so each opened app takes room on both sides; giving up a little
+    // detail in the wide gap on the left beats dropping to bare rings beside the tray.
+    internal static Rectangle? FindMeterSpace(Rectangle area, Rectangle[]? obstacles, int right, float scale, int height, int services = 2)
     {
         int gap = (int)(6 * scale);
-        int Scaled(int dip) => (int)Math.Round(dip * scale);
-        if (height + .01f >= RingArtwork.WideMinimumHeight * scale &&
-            FindSpace(area, obstacles, right, Scaled(RingArtwork.WideWidth), height, gap) is Rectangle full) return full;
-        int minimum = (int)Math.Ceiling(RingArtwork.MinimumWidth * scale);
-        if (FindSpace(area, obstacles, right, minimum, height, gap) is not Rectangle anchor) return null;
-        // Left edge of that gap: the nearest obstacle to the left (plus spacing) or the taskbar start.
-        int left = obstacles!.Where(r => r.Top < anchor.Bottom && anchor.Top < r.Bottom && r.Right + gap <= anchor.Left)
-            .Select(r => r.Right + gap).DefaultIfEmpty(gap).Max();
-        int width = Math.Clamp(anchor.Right - left, minimum, Scaled(RingArtwork.PreferredWidth));
-        return new Rectangle(anchor.Right - width, anchor.Top, width, anchor.Height);
+        for (var tier = MeterTier.Full; tier >= MeterTier.Rings; tier--)
+        {
+            if (RingArtwork.Rows(tier) && height + .01f < RingArtwork.WideMinimumHeight * scale) continue;
+            if (FindSpace(area, obstacles, right, (int)Math.Round(RingArtwork.Width(tier, services) * scale), height, gap) is Rectangle found) return found;
+        }
+        return null;
     }
     internal static Rectangle? FindSpace(Rectangle area, Rectangle[]? obstacles, int right, int width, int height, int gap)
     {
@@ -184,48 +183,19 @@ internal sealed class TaskbarHost : Forms.NativeWindow, IDisposable
         }
         return null;
     }
-    internal static void SavePreview(string path, Snapshot? value, ClaudeReading? claudeValue, bool warning, float dpiScale, int width = RingArtwork.PreferredWidth, bool? light = null, DateTimeOffset? now = null, bool pointer = false, int heightDip = 44)
+    internal static void SavePreview(string path, Snapshot? value, ServiceReading? claudeValue, bool warning, float dpiScale, int width = RingArtwork.PreferredWidth, bool? light = null, DateTimeOffset? now = null, bool pointer = false, int heightDip = 44, ServiceReading? gemini = null, ServiceKind show = ServiceKind.Codex | ServiceKind.Claude)
     {
         bool isLight = light ?? TrayArtwork.IsLightTaskbar();
-        using var artwork = RingArtwork.Render((int)(width * dpiScale), (int)(heightDip * dpiScale), dpiScale, Services(value, warning, claudeValue, now ?? DateTimeOffset.Now), isLight, now ?? DateTimeOffset.Now, pointer);
+        using var artwork = RingArtwork.Render((int)(width * dpiScale), (int)(heightDip * dpiScale), dpiScale, new MeterState(value, warning, claudeValue, Gemini: gemini, Show: show).Services(now ?? DateTimeOffset.Now), isLight, now ?? DateTimeOffset.Now, pointer);
         using var bitmap = RingArtwork.Composite(artwork, isLight);
         bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
     }
-    internal static RingService[] Services(Snapshot? codex, bool codexStale, ClaudeReading? claude, DateTimeOffset now, bool? claudeStale = null)
-    {
-        var codexRows = codex?.Windows.Where(q => q.Bucket == "codex").ToArray() ?? Array.Empty<Quota>();
-        if (codexRows.Length == 0 && codex?.Main is Quota main) codexRows = new[] { main };
-        Quota? Pick(Quota[] rows, int minutes) => rows.FirstOrDefault(q => q.Minutes == minutes);
-        // A Codex plan that reports a single window still gets a visible ring.
-        var codexFive = Pick(codexRows, 300) ?? codexRows.FirstOrDefault(q => q.Minutes != 10080);
-        var codexWeek = Pick(codexRows, 10080);
-        bool codexWarning = codex?.Allowed == false || (codexStale && codex == null);
-        var known = claude?.Known(now) ?? Array.Empty<Quota>();
-        // "No 5-hour limit" only when Codex answered without that window (observed for a prolite account: primary =
-        // weekly, secondary = null). Claude Pro/Max always have one, and a Claude reading can legitimately carry a single
-        // window (older event shape), so a missing Claude 5-hour value always stays unknown.
-        bool codexNoFive = codexRows.Length > 0 && codexFive == null;
-        return new[]
-        {
-            new RingService("Codex", RingService.CodexAccent, codexFive, codexWeek, codexStale, codexWarning, codexNoFive, now),
-            new RingService("Claude", RingService.ClaudeAccent, Pick(known.ToArray(), 300), Pick(known.ToArray(), 10080), claudeStale ?? claude?.IsStale(now) == true, false, false, now),
-        };
-    }
-    internal static string HoverText(Snapshot? codex, bool codexStale, ClaudeReading? claude, DateTimeOffset now, bool? claudeStale = null)
-    {
-        string Block(RingService s, bool old, bool denied, string? note) =>
-            s.Short + (note == null ? "" : " · " + note) + (s.Blocking is Quota b ? $" · 사용 불가 ({RingArtwork.ShortCountdown(b, now)} 후 재개)" : "") + "\n" +
-            string.Join("\n", new[] { ("5시간", s.FiveHour), ("주간", s.Weekly) }.Where(p => p.Item2 != null).Select(p => (s.IsShown(p.Item2) ? "• " : "") + p.Item1 + " · " + UsageHover.Describe(p.Item2, old, denied, now).Replace("\n", " · ")))
-            + (s.NoFiveHour ? "\n5시간 · 없음 (주간 한도만 있음)" : "")
-            + (s.FiveHour == null && s.Weekly == null ? "사용량 미확인" : "");
-        var services = Services(codex, codexStale, claude, now, claudeStale);
-        string claudeNote = claude == null ? "Claude Code 사용 후 표시" : $"{claude.Updated.ToLocalTime():HH:mm} 기준";
-        return "Codex Meter · 다음 리셋 (PC 현지시간)\n\n" +
-            Block(services[0], codexStale, codex?.Allowed == false, null) + "\n\n" +
-            Block(services[1], services[1].Stale, false, claudeNote);
-    }
+    internal static RingService[] Services(Snapshot? codex, bool codexStale, ServiceReading? claude, DateTimeOffset now, bool? claudeStale = null) =>
+        new MeterState(codex, codexStale, claude, claudeStale).Services(now);
+    internal static string HoverText(Snapshot? codex, bool codexStale, ServiceReading? claude, DateTimeOffset now, bool? claudeStale = null) =>
+        new MeterState(codex, codexStale, claude, claudeStale).HoverText(now);
     private Bitmap Render(int width, int height) =>
-        RingArtwork.Render(width, height, scale, Services(snapshot, stale, claude, DateTimeOffset.Now, claudeStale), TrayArtwork.IsLightTaskbar(), DateTimeOffset.Now, pointerInside);
+        RingArtwork.Render(width, height, scale, state.Services(DateTimeOffset.Now), TrayArtwork.IsLightTaskbar(), DateTimeOffset.Now, pointerInside);
     [StructLayout(LayoutKind.Sequential)] private struct TrackMouse { public int Size; public uint Flags; public IntPtr Window; public uint HoverTime; }
     [DllImport("user32.dll")] private static extern bool TrackMouseEvent(ref TrackMouse track);
     [StructLayout(LayoutKind.Sequential)] private struct Paint { public IntPtr DC; public int Erase; public TaskbarNative.Rect Rect; public int Restore, IncUpdate; [MarshalAs(UnmanagedType.ByValArray, SizeConst=32)] public byte[] Reserved; }

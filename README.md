@@ -1,10 +1,10 @@
 # CodexMeter
 
-Windows 작업표시줄에서 Codex 잔여 사용량과 리셋 시간을 확인하는 작은 무료 앱입니다. 주황색 분할 막대와 숫자 트레이 아이콘을 제공합니다. **Dual** 디자인은 Claude 사용량도 함께 표시합니다.
+Windows 작업표시줄에서 Codex 잔여 사용량과 리셋 시간을 확인하는 작은 무료 앱입니다. 주황색 분할 막대와 숫자 트레이 아이콘을 제공합니다. **Dual** 디자인은 Claude와 Gemini 사용량도 함께 표시합니다.
 
 **[다운로드 · Releases](https://github.com/Mackeabit/CodexMeter/releases/latest)** · [English](README.en.md) · [개인정보 처리](PRIVACY.md) · [MIT License](LICENSE)
 
-OpenAI·Anthropic과 무관한 커뮤니티 프로젝트입니다. Codex가 반환하는 계정 한도를 표시하며, 일반 ChatGPT 대화의 모든 모델별 사용량을 통합하는 앱은 아닙니다.
+OpenAI·Anthropic·Google과 무관한 커뮤니티 프로젝트입니다. Codex가 반환하는 계정 한도를 표시하며, 일반 ChatGPT 대화의 모든 모델별 사용량을 통합하는 앱은 아닙니다.
 
 ## 디자인 선택
 
@@ -12,15 +12,15 @@ OpenAI·Anthropic과 무관한 커뮤니티 프로젝트입니다. Codex가 반�
 | --- | --- | --- |
 | **Classic** | 기존의 작은 막대·숫자를 유지하고 오른쪽에 리셋 날짜와 시간을 표시 | 2.0.3 계열 |
 | **Expanded** | 한도가 하나면 크게, 두 개면 세로로 정렬. 리셋 날짜와 시간을 함께 표시 | 2.1.2 계열 |
-| **Dual** | Codex와 Claude를 같은 비중으로 표시. 작업표시줄에는 이중 링 두 개, 바깥 링은 주간, 안쪽 링은 5시간 한도. 가운데 숫자는 5시간 값이 우선이고, 5시간 한도가 없거나 소진되면 주간 값. 링 옆에 `5시간`·`주간` 두 줄(남은 양과 리셋까지 남은 시간)을 표시하고 가운데 숫자에 해당하는 줄을 강조. 트레이 옆에 자리가 없으면 작업표시줄에서 들어갈 수 있는 가장 가까운 빈자리로 옮기며, 어디에도 자리가 없을 때만 짧게 표시, 한도가 0%면 `불가`와 다시 쓸 수 있을 때까지 남은 시간. Codex가 계정에 5시간 한도를 보내지 않으면 "없음 · 주간 한도만 있음"으로 표시하고 안쪽 링을 그리지 않음 | 2.3.0 신규 |
+| **Dual** | Codex, Claude, Gemini 중 고른 서비스를 같은 비중으로 표시(기본은 자동 선택). 작업표시줄에는 서비스마다 이중 링 하나, 바깥 링은 주간, 안쪽 링은 5시간 한도. 가운데 숫자는 5시간 값이 우선이고, 5시간 한도가 없거나 소진되면 주간 값. 링 옆에 `5시간`·`주간` 두 줄(남은 양과 리셋까지 남은 시간)을 표시하고 가운데 숫자에 해당하는 줄을 강조. 트레이 옆에 자리가 없으면 작업표시줄에서 들어갈 수 있는 가장 가까운 빈자리로 옮기며, 어디에도 들어가지 않으면 짧은 두 줄 → 링 숫자의 한도만 → 간단히 → 링만 순서로 줄여 표시, 한도가 0%면 `불가`와 다시 쓸 수 있을 때까지 남은 시간. Codex가 계정에 5시간 한도를 보내지 않으면 "없음 · 주간 한도만 있음"으로 표시하고 안쪽 링을 그리지 않음 | 2.3.0 신규 |
 
 ![Classic: 두 개 한도 표시 예시](docs/images/classic.png)
 
 ![Expanded: 두 개 한도 표시 예시](docs/images/expanded.png)
 
-![Dual: Codex와 Claude 이중 링 표시 예시](docs/images/dual.png)
+![Dual: Codex, Claude, Gemini를 모두 켠 이중 링 표시 예시](docs/images/dual.png)
 
-이미지는 실제 계정 정보가 아닌 테스트 데이터입니다. 세 디자인은 설정·알림 기록을 공유하며 동시에 실행되지 않으므로 하나를 선택하세요. Dual은 Codex 기능에 Claude 표시를 더한 디자인입니다.
+이미지는 실제 계정 정보가 아닌 테스트 데이터입니다. 세 디자인은 설정·알림 기록을 공유하며 동시에 실행되지 않으므로 하나를 선택하세요. Dual은 Codex 기능에 Claude와 Gemini 표시를 더한 디자인입니다.
 
 ## 설치와 실행
 
@@ -60,6 +60,13 @@ Dual은 이 PC의 Claude Code CLI로 Claude 사용량을 읽습니다. Claude Pr
 - 갱신 주기의 두 배(최소 3분)가 지나도 새 값이 없으면 회색으로 표시합니다. 리셋 시각이 지난 한도는 다시 확인할 때까지 `—`로 표시하며, 리셋되었다고 추측하지 않습니다.
 - Claude Code의 statusLine 명령으로 `CodexMeter.exe --claude-statusline`을 등록하면, 터미널에서 Claude Code를 쓸 때마다 요청 없이 값이 갱신됩니다(선택 사항).
 - Claude도 Codex와 같은 규칙으로 잔여량 20% 미만, 5% 미만 알림을 표시합니다(알림 제목 "Claude 잔여량 …"). 트레이 메뉴의 알림 켜기/끄기와 "다음 리셋까지 알림 끄기"는 두 서비스에 함께 적용됩니다. 오래된 Claude 값으로는 알림을 보내지 않습니다.
+
+## Dual: 표시할 서비스와 Gemini
+
+- 트레이 메뉴와 창의 설정 메뉴 **표시할 서비스**에서 고릅니다. **자동**은 이 PC에서 사용 중인 서비스만 표시하고, Codex·Claude·Gemini를 눌러 직접 켜고 끌 수도 있습니다. 끈 서비스는 조회하지 않습니다.
+- Gemini는 Google의 Antigravity CLI(`agy`)로 읽습니다. Gemini CLI는 2026년 6월 18일부터 개인 계정(무료·AI Pro·AI Ultra)을 지원하지 않습니다. [Antigravity CLI](https://antigravity.google/docs/cli)를 설치하고 터미널에서 `agy`를 실행해 로그인하면, 자동 모드에서는 첫 조회가 성공한 뒤 표시됩니다.
+- `agy`의 사용량 명령(`/usage`)만 실행합니다. 이 명령은 모델을 호출하지 않아 한도를 쓰지 않습니다. 5분에 한 번(갱신 주기가 더 길면 그 주기) 조회하고, 실패하면 15분 뒤 다시 시도합니다.
+- Antigravity의 자동 조회 정책은 Google이 정합니다. [공식 FAQ](https://antigravity.google/docs/faq/)는 수정하지 않은 CLI를 다른 도구에서 실행하는 것을 허용하지만, 개인 요금제에서 반복 조회를 지원하지 않는다는 [포럼 답변](https://discuss.ai.google.dev/t/policy-clarification-using-agy-p-usage-output-format-json-for-a-personal-local-dashboard-google-ai-pro/203369)도 있습니다. 원하지 않으면 **표시할 서비스**에서 Gemini를 끄세요.
 
 ## 업데이트·이전 버전에서 이동
 

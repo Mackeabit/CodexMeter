@@ -1,6 +1,6 @@
 ; Build with scripts/build.ps1. All editions intentionally share an AppId.
 #ifndef AppVersion
-  #define AppVersion "2.3.7"
+  #define AppVersion "2.4.0"
 #endif
 #ifndef Edition
   #define Edition "Classic"

@@ -23,7 +23,7 @@ internal static class NotificationProbe
         Directory.CreateDirectory(folder);
         var now = DateTimeOffset.Now;
         var codex = new UsageAlerts(null).Observe(new Snapshot(new[] { new Quota("codex", "Codex", 85, 10080, now.AddDays(6)) }, "probe", null, true, null, now), now, true);
-        var claude = new UsageAlerts(null, "Claude").Observe(new ClaudeReading(new[] { new Quota(ClaudeReading.Bucket, "Claude", 97, 300, now.AddHours(2)) }, now, "probe").AlertSnapshot(), now, true);
+        var claude = new UsageAlerts(null, "Claude").Observe(new ServiceReading(new[] { new Quota(ClaudeUsage.Bucket, "Claude", 97, 300, now.AddHours(2)) }, now, "probe").AlertSnapshot(), now, true);
         string? failure = null;
         using var icon = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Information, Text = "Codex Meter 알림 확인", Visible = true };
         try

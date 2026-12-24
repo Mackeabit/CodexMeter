@@ -18,6 +18,8 @@ public sealed class Preferences
     public double Opacity { get; set; } = 1;
     public int IntervalSeconds { get; set; } = 120;
     public bool Alerts { get; set; }
+    // Dual only: the services chosen in the menu; null shows the available ones automatically.
+    public string[]? Services { get; set; }
 
     // Older versions rendered bars first when both flags were true.
     [JsonIgnore] public WindowView View => Segmented ? WindowView.Segmented : Compact ? WindowView.Compact : WindowView.Detail;

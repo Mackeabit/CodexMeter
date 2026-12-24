@@ -27,8 +27,8 @@ public partial class MainWindow : Window
     private TaskbarHost? taskbarHost;
     private Drawing.Icon? currentIcon;
     private Snapshot? snapshot;
-    private ClaudeReading? claude;
-    private readonly ClaudeUsageStore claudeStore = new();
+    private ServiceReading? claude;
+    private readonly ReadingStore claudeStore = ClaudeUsage.OpenStore();
     private readonly ClaudePoller claudePoller = new();
     private bool claudeBusy;
     private DateTimeOffset lastClaudeAttempt = DateTimeOffset.MinValue;
@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     private DateTimeOffset nextPoll = DateTimeOffset.MinValue;
     private readonly UsageAlerts alerts;
     private readonly UsageAlerts claudeAlerts;
+    private readonly UsageAlerts geminiAlerts;
     private Preferences prefs = new();
     private readonly string settingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexMeter", "settings.json");
     private static Brush Brush(string color) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
@@ -47,6 +48,7 @@ public partial class MainWindow : Window
         this.testing = testing;
         alerts = new UsageAlerts(testing ? null : UsageAlerts.DefaultPath);
         claudeAlerts = new UsageAlerts(testing ? null : ClaudeUsage.AlertsPath, "Claude");
+        geminiAlerts = new UsageAlerts(testing ? null : GeminiUsage.AlertsPath, "Gemini");
         InitializeComponent();
         if (!testing) try { if (File.Exists(settingsFile)) prefs = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(settingsFile)) ?? new(); } catch { }
         // Dual refreshes Codex and Claude together; a first run starts at one minute. Saved choices are kept.
@@ -60,9 +62,9 @@ public partial class MainWindow : Window
         Loaded += async (_, _) =>
         {
             PlaceInitial(); KeepVisible();
-            if (!testing) { claudeStore.Refresh(); claude = claudeStore.Current; CreateTray(); CheckClaudeAlert(); if (prefs.Taskbar) { SetTaskbar(true, false); Hide(); } clock.Start(); await RefreshAsync(); }
+            if (!testing) { claudeStore.Refresh(); claude = claudeStore.Current; geminiStore.Refresh(); gemini = geminiStore.Current; CreateTray(); CheckClaudeAlert(); CheckGeminiAlert(); if (prefs.Taskbar) { SetTaskbar(true, false); Hide(); } clock.Start(); await RefreshAsync(); }
         };
-        clock.Tick += async (_, _) => { if (!testing && claudeStore.Refresh()) { claude = claudeStore.Current; CheckClaudeAlert(); } if (!testing) FlushNotices(); RenderState(); UpdateTray(); UpdateTaskbar(); if (!busy && DateTimeOffset.Now >= nextPoll) await RefreshAsync(); if (!testing) await PollClaudeAsync(); };
+        clock.Tick += async (_, _) => { if (!testing && claudeStore.Refresh()) { claude = claudeStore.Current; CheckClaudeAlert(); } if (!testing) FlushNotices(); RenderState(); UpdateTray(); UpdateTaskbar(); if (!busy && DateTimeOffset.Now >= nextPoll) await RefreshAsync(); if (!testing) await PollOthersAsync(); };
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Hide(); if (e.Key == Key.F5) _ = RefreshAsync(); };
         MouseRightButtonUp += (_, _) => ShowSettings();
         Closing += (_, e) => { if (!exiting) { e.Cancel = true; Hide(); } };
@@ -117,8 +119,8 @@ public partial class MainWindow : Window
         if (tray == null) return;
         var now = DateTimeOffset.Now;
         bool stale = IsStale(now);
-        var services = TaskbarHost.Services(snapshot, stale, claude, now, ClaudeStale(now));
-        // Each service contributes the number its ring shows (5-hour first); the tray shows the lower of the two.
+        var services = State(now).Services(now);
+        // Each service contributes the number its ring shows (5-hour first); the tray shows the lowest one.
         var fresh = services.Where(x => !x.Warning && !x.Stale && x.Shown != null).Select(x => x.Shown!).OrderBy(x => x.Remaining).FirstOrDefault();
         var any = services.Where(x => !x.Warning && x.Shown != null).Select(x => x.Shown!).OrderBy(x => x.Remaining).FirstOrDefault();
         var main = fresh ?? any;
@@ -127,7 +129,7 @@ public partial class MainWindow : Window
         bool blocked = TrayBlocked(services);
         bool light = TrayArtwork.IsLightTaskbar();
         int iconSize = Math.Clamp(Forms.SystemInformation.SmallIconSize.Width, 16, 64);
-        var state = $"{text}:{stale}:{blocked}:{main?.Bucket}:{main?.Duration}:{snapshot?.Allowed}:{light}:{iconSize}:{main?.Remaining}:{claude?.Updated}";
+        var state = $"{text}:{stale}:{blocked}:{main?.Bucket}:{main?.Duration}:{snapshot?.Allowed}:{light}:{iconSize}:{main?.Remaining}:{claude?.Updated}:{gemini?.Updated}:{Shown}";
         if (state == trayState) return;
         trayState = state;
         using var bitmap = TrayArtwork.Render(text, iconSize, light, blocked ? RingArtwork.Low : null);
@@ -144,30 +146,31 @@ public partial class MainWindow : Window
     public async Task RefreshAsync()
     {
         if (busy || testing || exiting) return;
+        if (!Asks(ServiceKind.Codex)) { nextPoll = DateTimeOffset.Now.AddSeconds(prefs.IntervalSeconds); return; }
         busy = true; RefreshButton.IsEnabled = false; SetDetailRefreshing(true);
         if (snapshot == null) StateText.Text = "연결 중";
         try
         {
             var received = await client.ReadAsync(lifetime.Token);
             if (exiting) return;
-            snapshot = received; error = null;
+            snapshot = received; error = null; codexMissing = false;
             nextPoll = DateTimeOffset.Now.AddSeconds(prefs.IntervalSeconds);
             CheckAlert();
         }
         catch (OperationCanceledException) { if (!exiting) error = "응답 시간이 초과되었습니다. 잠시 후 자동으로 다시 확인합니다."; }
-        catch (FileNotFoundException e) { error = e.Message; }
+        catch (FileNotFoundException e) { error = e.Message; codexMissing = snapshot == null; }
         catch (Exception) { error = "조회에 실패했습니다. Codex 로그인과 네트워크를 확인하세요. 이전 값은 최신 사용량이 아닙니다."; }
         finally
         {
             busy = false;
             if (error != null) nextPoll = DateTimeOffset.Now.AddMinutes(5);
-            RefreshButton.IsEnabled = true; SetDetailRefreshing(claudeBusy); RenderState(); UpdateTray(); UpdateTaskbar();
+            RefreshButton.IsEnabled = true; UpdateRefreshing(); RenderState(); UpdateTray(); UpdateTaskbar();
         }
     }
     private void CheckAlert() => Notify(alerts.Observe(snapshot, DateTimeOffset.Now, prefs.Alerts && tray != null, StaleAfter.TotalSeconds));
     // Claude follows the same 20%/5% policy with its own history; readings older than one stale period
     // (an old file at startup, a statusLine report from long ago) never raise a warning.
-    private void CheckClaudeAlert() => Notify(claudeAlerts.Observe(ClaudeAlertSnapshot, DateTimeOffset.Now, prefs.Alerts && tray != null, StaleAfter.TotalSeconds));
+    private void CheckClaudeAlert() { if (Shows(ServiceKind.Claude)) Notify(claudeAlerts.Observe(ClaudeAlertSnapshot, DateTimeOffset.Now, prefs.Alerts && tray != null, StaleAfter.TotalSeconds)); }
     private Snapshot? ClaudeAlertSnapshot => claude?.AlertSnapshot();
     // Tray balloons are not kept in the notification center: shown while Windows is in Do Not Disturb (reported as
     // "busy"), full screen, a presentation or the lock screen, they are simply dropped, and the alert policy has already
@@ -196,22 +199,24 @@ public partial class MainWindow : Window
         if (!testing) Save();
         nextPoll = DateTimeOffset.MinValue;
         CheckClaudeAlert();
+        CheckGeminiAlert();
     }
-    // One pause covers both services: it stays until each service's own next reset.
-    private bool AlertsMuted => alerts.AnyMuted(snapshot) || claudeAlerts.AnyMuted(ClaudeAlertSnapshot);
+    // One pause covers all services: it stays until each service's own next reset.
+    private bool AlertsMuted => alerts.AnyMuted(snapshot) || claudeAlerts.AnyMuted(ClaudeAlertSnapshot) || geminiAlerts.AnyMuted(GeminiAlertSnapshot);
     private string AlertPauseTitle => AlertsMuted ? "알림 다시 켜기" : "다음 리셋까지 알림 끄기";
-    private bool AlertQuotasKnown => alerts.HasQuotas(snapshot) || claudeAlerts.HasQuotas(ClaudeAlertSnapshot);
-    private string? AlertStorageWarning => alerts.StorageWarning ?? claudeAlerts.StorageWarning;
+    private bool AlertQuotasKnown => alerts.HasQuotas(snapshot) || claudeAlerts.HasQuotas(ClaudeAlertSnapshot) || geminiAlerts.HasQuotas(GeminiAlertSnapshot);
+    private string? AlertStorageWarning => alerts.StorageWarning ?? claudeAlerts.StorageWarning ?? geminiAlerts.StorageWarning;
     private void ToggleAlertPause()
     {
         bool mute = !AlertsMuted;
         var now = DateTimeOffset.Now;
         alerts.SetMuted(snapshot, now, mute);
         claudeAlerts.SetMuted(ClaudeAlertSnapshot, now, mute);
+        geminiAlerts.SetMuted(GeminiAlertSnapshot, now, mute);
         nextPoll = DateTimeOffset.MinValue;
     }
     public void SetSnapshot(Snapshot? value, string? failure = null) { snapshot = value; error = failure; RenderState(); }
-    public void SetClaude(ClaudeReading? value) { claude = value; segmentedState = null; RenderState(); }
+    public void SetClaude(ServiceReading? value) { claude = value; segmentedState = null; RenderState(); }
     public void RenderState()
     {
         var now = DateTimeOffset.Now;
@@ -247,22 +252,23 @@ public partial class MainWindow : Window
             var label = new TextBlock { Text = (w.Bucket == "codex" ? "" : w.Label + " · ") + w.Duration, FontSize = 12, Foreground = Brush("#666666"), TextTrimming = TextTrimming.CharacterEllipsis };
             var amount = new TextBlock { Text = $"{w.Remaining:0.#}% 남음", FontSize = 12, Foreground = Brush("#181818"), Margin = new Thickness(8, 0, 0, 0) };
             Grid.SetColumn(amount, 1); row.Children.Add(label); row.Children.Add(amount);
-            row.ToolTip = $"{w.Countdown(now)} · {w.Reset?.ToLocalTime():M/d HH:mm}" + (w.Bucket == ClaudeReading.Bucket && claude != null ? $" · {claude.Updated.ToLocalTime():HH:mm} 기준 값" : "");
+            row.ToolTip = $"{w.Countdown(now)} · {w.Reset?.ToLocalTime():M/d HH:mm}" + (w.Bucket == ClaudeUsage.Bucket && claude != null ? $" · {claude.Updated.ToLocalTime():HH:mm} 기준 값" : "");
             ExtraWindows.Children.Add(row);
         }
         ExtraWindows.Visibility = ExtraWindows.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         RenderDetail(now);
         RenderCompact(now);
+        ApplyShownServices();
         RenderSegments();
     }
-    private void ApplyView(bool save)
+    private void ApplyView(bool save, bool keepBottom = true)
     {
         double oldHeight = ActualHeight;
         bool bars = prefs.Segmented;
-        // The shared Codex-first detail layout stays hidden; Dual shows both services with equal weight.
+        // The shared Codex-first detail layout stays hidden; Dual shows its services with equal weight.
         Expanded.Visibility = Visibility.Collapsed;
         if (DetailPanel != null) DetailPanel.Visibility = !bars && !prefs.Compact ? Visibility.Visible : Visibility.Collapsed;
-        // The shared compact layout is Codex-only; Dual shows both services in its own compact view.
+        // The shared compact layout is Codex-only; Dual shows every service in its own compact view.
         Compact.Visibility = Visibility.Collapsed;
         if (DualCompact != null) DualCompact.Visibility = !bars && prefs.Compact ? Visibility.Visible : Visibility.Collapsed;
         SegmentRows.Visibility = bars ? Visibility.Visible : Visibility.Collapsed;
@@ -271,23 +277,27 @@ public partial class MainWindow : Window
         Outer.Background = Brush(bars ? "#252525" : "#FFFFFF");
         Outer.BorderBrush = Brush(bars ? "#3D3D3D" : "#D5D5D5");
         Outer.Effect = bars ? null : new System.Windows.Media.Effects.DropShadowEffect { Color = Colors.Black, BlurRadius = 16, ShadowDepth = 3, Opacity = .14 };
-        Width = bars ? 360 : prefs.Compact ? 330 : 348;
+        Width = bars ? 360 : prefs.Compact ? CompactWidth(ServiceChoice.Each(lastShown).Count()) : 348;
         RenderSegments();
-        if (IsLoaded) { UpdateLayout(); Top = Math.Max(SystemParameters.VirtualScreenTop, Top + oldHeight - ActualHeight); KeepVisible(); }
+        if (IsLoaded) { UpdateLayout(); if (keepBottom) Top = Math.Max(SystemParameters.VirtualScreenTop, Top + oldHeight - ActualHeight); KeepVisible(); }
         if (save && !testing) Save();
     }
     private void RenderSegments()
     {
         if (!prefs.Segmented) return;
         var now = DateTimeOffset.Now;
-        var windows = (snapshot?.Windows ?? Array.Empty<Quota>()).Concat(claude?.Known(now) ?? Array.Empty<Quota>()).OrderBy(q => q.Bucket == ClaudeReading.Bucket).ThenBy(q => q.Bucket).ThenBy(q => q.Minutes).Cast<Quota?>().ToArray();
+        var shown = Shown;
+        IEnumerable<Quota> Of(ServiceKind kind, IEnumerable<Quota>? rows) => shown.HasFlag(kind) && rows != null ? rows.OrderBy(q => q.Bucket).ThenBy(q => q.Minutes) : Array.Empty<Quota>();
+        var windows = Of(ServiceKind.Codex, snapshot?.Windows).Concat(Of(ServiceKind.Claude, claude?.Known(now))).Concat(Of(ServiceKind.Gemini, gemini?.Known(now))).Cast<Quota?>().ToArray();
         if (windows.Length == 0) windows = new Quota?[] { null };
-        string state = $"{IsStale(now)}:{snapshot?.Allowed}:{ClaudeStale(now)}:" + string.Join("|", windows.Select(q => $"{q?.Bucket}:{q?.Label}:{q?.Minutes}:{q?.Remaining}:{q?.Reset:O}:{q?.Countdown(now)}"));
+        bool Old(Quota? q) => q?.Bucket switch { ClaudeUsage.Bucket => ClaudeStale(now), GeminiUsage.Bucket => GeminiStale(now), _ => IsStale(now) };
+        bool Denied(Quota? q) => q?.Bucket is not (ClaudeUsage.Bucket or GeminiUsage.Bucket) && snapshot?.Allowed == false;
+        string state = string.Join("|", windows.Select(q => $"{q?.Bucket}:{q?.Label}:{q?.Minutes}:{q?.Remaining}:{q?.Reset:O}:{q?.Countdown(now)}:{Old(q)}:{Denied(q)}"));
         if (state == segmentedState) return;
         segmentedState = state;
         SegmentRows.Children.Clear();
         foreach (var q in windows)
-            SegmentRows.Children.Add(SegmentView.CreateRow(q, windows.Length == 1, q?.Bucket == ClaudeReading.Bucket ? ClaudeStale(now) : IsStale(now), q?.Bucket != ClaudeReading.Bucket && snapshot?.Allowed == false, now));
+            SegmentRows.Children.Add(SegmentView.CreateRow(q, windows.Length == 1, Old(q), Denied(q), now));
     }
     private void DragWindow(object sender, MouseButtonEventArgs e)
     {
@@ -311,44 +321,16 @@ public partial class MainWindow : Window
             taskbarHost = new TaskbarHost(
                 () => Dispatcher.BeginInvoke(() => { SetView(WindowView.Detail); ShowWidget(); }),
                 () => Dispatcher.BeginInvoke(() => SetTaskbar(false)),
-                () => Dispatcher.BeginInvoke(async () => { await RefreshAsync(); await PollClaudeAsync(true); }));
+                () => Dispatcher.BeginInvoke(async () => { await RefreshAsync(); await PollOthersAsync(true); }));
         }
         if (!enabled) { taskbarHost?.Dispose(); taskbarHost = null; }
         UpdateTaskbar();
         if (save && !testing) Save();
     }
-    // Claude uses the same interval as Codex (1, 2 or 5 minutes). A report newer than one interval
-    // (statusLine or an earlier poll) makes a request unnecessary; an expired window asks again once.
-    private async Task PollClaudeAsync(bool force = false)
-    {
-        var now = DateTimeOffset.Now;
-        if (claudeBusy || exiting) return;
-        var interval = TimeSpan.FromSeconds(prefs.IntervalSeconds);
-        // Re-ask once after a reset passes, never in a loop while the CLI keeps failing.
-        var passed = claude?.Windows.Where(q => q.ResetPending(now)).Select(q => q.Reset!.Value).ToArray() ?? Array.Empty<DateTimeOffset>();
-        bool expired = passed.Length > 0 && lastClaudeAttempt < passed.Max();
-        if (!force && !expired)
-        {
-            if (now - lastClaudeAttempt < interval) return;
-            if (claude != null && now - claude.Updated < interval - TimeSpan.FromSeconds(5)) return;
-        }
-        claudeBusy = true; lastClaudeAttempt = now; SetDetailRefreshing(true);
-        try
-        {
-            var reading = await claudePoller.PollAsync(lifetime.Token);
-            if (reading != null) { claudeStore.Refresh(); claude = claudeStore.Current ?? reading; CheckClaudeAlert(); }
-        }
-        catch (OperationCanceledException) { }
-        finally
-        {
-            claudeBusy = false; SetDetailRefreshing(busy);
-            if (!exiting) { RenderState(); UpdateTray(); UpdateTaskbar(); }
-        }
-    }
     private void UpdateTaskbar()
     {
         if (taskbarHost == null) return;
-        try { var now = DateTimeOffset.Now; taskbarHost.Update(snapshot, IsStale(now), claude, ClaudeStale(now)); }
+        try { var now = DateTimeOffset.Now; taskbarHost.Update(State(now)); }
         catch { taskbarHost.ReportFailure(); }
     }
     private void UpdateProgress() { if (ProgressFill != null) ProgressFill.Width = Math.Max(0, ProgressTrack.ActualWidth * (snapshot?.Main?.Remaining ?? 0) / 100); }
@@ -356,7 +338,7 @@ public partial class MainWindow : Window
     private void OpenSettings(object sender, RoutedEventArgs e) => ShowSettings();
     private void HideClick(object sender, RoutedEventArgs e) => Hide();
     private void CompactClick(object sender, RoutedEventArgs e) => ToggleCompactView();
-    private async void RefreshClick(object sender, RoutedEventArgs e) { await RefreshAsync(); await PollClaudeAsync(true); }
+    private async void RefreshClick(object sender, RoutedEventArgs e) { await RefreshAsync(); await PollOthersAsync(true); }
     public void Capture(string path)
     {
         UpdateLayout();

@@ -7,7 +7,7 @@ namespace CodexMeter;
 internal static class DesignVerification
 {
     // Full taskbar layout: two rows (5시간, 주간) with the time left beside each ring, the shown row tinted.
-    private static void WideChecks(string folder, DateTimeOffset now, Quota week, Quota first, Snapshot codex, ClaudeReading claude, Action<bool, string> check)
+    private static void WideChecks(string folder, DateTimeOffset now, Quota week, Quota first, Snapshot codex, ServiceReading claude, Action<bool, string> check)
     {
         var real = codex with { Windows = new[] { week with { Used = 10 } } };   // shape observed live: Codex weekly only
         var claudeReal = claude with { Windows = new[] { claude.Windows[0] with { Used = 23 }, claude.Windows[1] with { Used = 27 } } };
@@ -124,7 +124,7 @@ internal static class DesignVerification
     }
 
     // The five states agreed for the center number: normal, no 5-hour plan, weekly low, 5-hour exhausted, weekly exhausted.
-    private static void StateChecks(string folder, DateTimeOffset now, Quota week, Quota first, Snapshot codex, ClaudeReading claude, Action<bool, string> check)
+    private static void StateChecks(string folder, DateTimeOffset now, Quota week, Quota first, Snapshot codex, ServiceReading claude, Action<bool, string> check)
     {
         RingService Codex(params Quota[] windows) => TaskbarHost.Services(codex with { Windows = windows }, false, claude, now)[0];
 
@@ -192,7 +192,7 @@ internal static class DesignVerification
         var week = new Quota("codex", "Codex", 63, 10080, now.AddDays(1));
         var first = new Quota("codex", "Codex", 37, 300, now.AddHours(2));
         var codex = new Snapshot(new[] { first, week }, "plus", null, true, null, now);
-        var claude = new ClaudeReading(new[] { new Quota("claude", "Claude", 12, 300, now.AddMinutes(102)), new Quota("claude", "Claude", 54, 10080, now.AddDays(3)) }, now, "fixture");
+        var claude = new ServiceReading(new[] { new Quota("claude", "Claude", 12, 300, now.AddMinutes(102)), new Quota("claude", "Claude", 54, 10080, now.AddDays(3)) }, now, "fixture");
         foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f })
         {
             string suffix = ((int)(scale * 100)).ToString();
@@ -272,10 +272,10 @@ internal static class ClaudeVerification
     {
         string dir = Path.Combine(folder, "claude-alerts-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
-        ClaudeReading R(DateTimeOffset updated, double fiveHourLeft, double weeklyLeft) => new(new[] {
-            new Quota(ClaudeReading.Bucket, "Claude", 100 - fiveHourLeft, 300, now.AddHours(2)),
-            new Quota(ClaudeReading.Bucket, "Claude", 100 - weeklyLeft, 10080, now.AddDays(3)) }, updated, "poll");
-        UsageNotification? Observe(UsageAlerts p, ClaudeReading r) => p.Observe(r.AlertSnapshot(), now, true, 135);
+        ServiceReading R(DateTimeOffset updated, double fiveHourLeft, double weeklyLeft) => new(new[] {
+            new Quota(ClaudeUsage.Bucket, "Claude", 100 - fiveHourLeft, 300, now.AddHours(2)),
+            new Quota(ClaudeUsage.Bucket, "Claude", 100 - weeklyLeft, 10080, now.AddDays(3)) }, updated, "poll");
+        UsageNotification? Observe(UsageAlerts p, ServiceReading r) => p.Observe(r.AlertSnapshot(), now, true, 135);
 
         var claude = new UsageAlerts(Path.Combine(dir, "claude.json"), "Claude");
         check(Observe(claude, R(now, 25, 60)) == null, "Claude above 20 percent does not warn");
@@ -290,7 +290,7 @@ internal static class ClaudeVerification
         var stale = new UsageAlerts(Path.Combine(dir, "stale.json"), "Claude");
         check(Observe(stale, R(now.AddMinutes(-10), 3, 3)) == null && Observe(stale, R(now, 3, 3)) is { Warnings.Count: 2 },
             "an old Claude report (file left from earlier) neither warns nor consumes the first fresh warning");
-        var expired = R(now, 2, 60) with { Windows = new[] { new Quota(ClaudeReading.Bucket, "Claude", 98, 300, now.AddMinutes(-1)) } };
+        var expired = R(now, 2, 60) with { Windows = new[] { new Quota(ClaudeUsage.Bucket, "Claude", 98, 300, now.AddMinutes(-1)) } };
         check(Observe(new UsageAlerts(Path.Combine(dir, "expired.json"), "Claude"), expired) == null,
             "a Claude window whose reset already passed does not warn on its old value");
 
@@ -332,7 +332,7 @@ internal static class ClaudeVerification
         string path = Path.Combine(folder, "claude-usage-test.json");
         var output = new StringWriter();
         ClaudeUsage.RunStatusLine(new StringReader("""{"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":1800003600}}}"""), output, path);
-        var store = new ClaudeUsageStore(path);
+        var store = ClaudeUsage.OpenStore(path);
         check(store.Refresh() && store.Current?.FiveHour?.Remaining == 60 && output.ToString().Contains("5h 60%"), "statusLine hook writes the file the meter reads and prints a short status");
         output = new StringWriter();
         ClaudeUsage.RunStatusLine(new StringReader("not json"), output, path);
