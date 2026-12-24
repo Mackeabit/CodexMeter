@@ -32,7 +32,7 @@ internal static class TaskbarLayoutVerification
                     var timer = Stopwatch.StartNew();
                     do
                     {
-                        host.Update(snapshot, false, null);
+                        host.Update(new MeterState(snapshot, false, null));
                         Forms.Application.DoEvents();
                         if (host.Attached) break;
                         Thread.Sleep(80);

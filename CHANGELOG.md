@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0 — 2026-12-24
+
+- Dual: Gemini as a third service (blue, `#5B92F5`), with the same rings, rows, detail/compact/bar views, tray number, tooltip and low-usage notifications. Values come from Google's Antigravity CLI (`agy --print /usage --output-format json`), which answers without a model turn; CodexMeter does not read its credentials. Gemini refreshes every 5 minutes at most.
+- Dual: new menu **표시할 서비스**. Automatic shows the services in use on this PC (Gemini once its CLI has answered); each service can also be switched on or off. A service that is switched off is not queried.
+- Dual taskbar: when the full layout does not fit, the meter now steps down through shorter layouts, each looking for a gap across the whole taskbar: both rows with a short countdown, then the ring's window with the time in words, then the short token, then rings. Before, opening one app too many on a centered Windows 11 taskbar dropped it to a small form beside the tray although the left side had room.
+- Classic and Expanded are unchanged.
+
 ## 2.3.7 — 2026-11-28
 
 - Dual: new service colors. Codex is emerald green (`#1FAF7E`) and Claude terracotta orange (`#D97757`), replacing coral and violet. They cover the taskbar rings, the row dot and tint, the compact and detail windows (rings, dots, row backgrounds) and the segmented bars.

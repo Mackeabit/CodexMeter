@@ -1,6 +1,6 @@
 # CodexMeter
 
-A free Windows taskbar and tray monitor for Codex quota remaining and reset times. MIT licensed, with **Classic**, **Expanded** and **Dual** layouts. Dual also shows Claude usage. The application UI is currently Korean; the installer supports English and Korean when the compiler's Korean translation is available.
+A free Windows taskbar and tray monitor for Codex quota remaining and reset times. MIT licensed, with **Classic**, **Expanded** and **Dual** layouts. Dual also shows Claude and Gemini usage. The application UI is currently Korean; the installer supports English and Korean when the compiler's Korean translation is available.
 
 The tray uses a single numeric icon design. Warning and unknown states still display `!` and `—`.
 
@@ -12,13 +12,13 @@ Display-setting changes preserve the floating window's position. A window outsid
 
 **[Download](https://github.com/Mackeabit/CodexMeter/releases/latest)** · [한국어](README.md) · [Privacy](PRIVACY.md) · [License](LICENSE)
 
-This is an independent community project, not an OpenAI or Anthropic product. It displays limits reported by the locally installed Codex CLI/app-server, not all ChatGPT model limits.
+This is an independent community project, not an OpenAI, Anthropic or Google product. It displays limits reported by the locally installed Codex CLI/app-server, not all ChatGPT model limits.
 
 | Edition | Layout |
 | --- | --- |
 | Classic | Compact bars and text with a reset date/time suffix |
 | Expanded | A larger single limit, or two vertically stacked limits with reset times |
-| Dual | Two concentric-ring gauges for Codex and Claude: outer ring = weekly limit, inner ring = 5-hour limit, center = the 5-hour value (the weekly value when Codex reports no 5-hour limit for the account, or it is used up); beside each ring, two rows (`5시간`, `주간`) with value and the time left until each reset, the shown row highlighted; the meter takes the nearest taskbar gap that fits this and only falls back to a short form when none does, or `불가` and the time until use resumes when a limit is at 0% |
+| Dual | A concentric-ring gauge for each chosen service (Codex, Claude, Gemini; automatic by default): outer ring = weekly limit, inner ring = 5-hour limit, center = the 5-hour value (the weekly value when Codex reports no 5-hour limit for the account, or it is used up); beside each ring, two rows (`5시간`, `주간`) with value and the time left until each reset, the shown row highlighted; the meter takes the nearest taskbar gap that fits this and steps down through shorter forms when none does, or `불가` and the time until use resumes when a limit is at 0% |
 
 ![Classic](docs/images/classic.png)
 
@@ -35,6 +35,8 @@ The binaries are **unsigned**, so Windows SmartScreen may warn. Use this reposit
 Below-20% and below-5% notifications are deduplicated per quota/reset cycle, including across restarts. The number of displayed quotas follows server data rather than a plan-name assumption. Reset times use the PC's local time zone. If no safe taskbar space is available, the taskbar meter hides and the tray remains usable.
 
 **Dual and Claude.** Dual reads Claude limits through the locally installed Claude Code CLI (Claude Pro or Max). Install it with `irm https://claude.ai/install.ps1 | iex`, then run `claude auth login`; this login is separate from the Claude desktop app. Codex and Claude refresh together on the tray menu's refresh interval (1, 2 or 5 minutes; Dual defaults to 1 minute). For Claude, each refresh sends one minimal request (Haiku, no tools, MCP or settings, no saved session) and reads the 5-hour and weekly limits that come back with it. **These requests count toward your Claude usage** (about 1k tokens each; up to about 1,440 a day at 1 minute), so pick 5 minutes if that matters. A poll is skipped when the last value is newer than one interval and repeated once after a reset passes. The detail window shows both services with equal weight. Values older than twice the interval (at least 3 minutes) are dimmed; a limit past its reset shows `—` until confirmed. Optionally register `CodexMeter.exe --claude-statusline` as a Claude Code statusLine command to update the value without requests while you use the CLI. Claude gets the same below-20% and below-5% notifications as Codex (titled "Claude 잔여량 …"), deduplicated in its own history; the tray menu's notification toggle and "pause until next reset" apply to both services, and outdated Claude values never trigger a notification.
+
+**Dual: services and Gemini.** The menu **표시할 서비스** chooses what is shown: automatic (services in use on this PC) or any combination of Codex, Claude and Gemini. A service that is switched off is not queried. Gemini limits come from Google's [Antigravity CLI](https://antigravity.google/docs/cli) (`agy`), because Gemini CLI stopped serving personal accounts on June 18, 2026. Install it and sign in by running `agy`; in automatic mode Gemini appears after the first successful query. CodexMeter only runs the CLI's `/usage` command, which makes no model call and spends no quota, at most every 5 minutes (15 after a failure). Google sets the policy for automated queries: its [FAQ](https://antigravity.google/docs/faq/) permits running the unmodified CLI from other tools, while a [forum reply](https://discuss.ai.google.dev/t/policy-clarification-using-agy-p-usage-output-format-json-for-a-personal-local-dashboard-google-ai-pro/203369) calls polling unsupported on consumer plans. Switch Gemini off in the menu if you prefer not to.
 
 Build on Windows using .NET SDK 10.0.403 and Inno Setup 6:
 

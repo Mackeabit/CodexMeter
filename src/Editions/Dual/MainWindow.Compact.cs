@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -7,35 +8,42 @@ using System.Windows.Media;
 namespace CodexMeter;
 
 /// <summary>
-/// Dual's compact ("작게") view: Codex and Claude side by side, each a small ring with the same center rule as the
+/// Dual's compact ("작게") view: the shown services side by side, each a small ring with the same center rule as the
 /// taskbar (5-hour first), the window that number comes from, and its countdown. Replaces the shared Codex-only
 /// compact layout, which stays untouched for Classic and Expanded.
 /// </summary>
 public partial class MainWindow
 {
     internal Grid? DualCompact { get; private set; }
-    internal StackPanel? CompactCodex { get; private set; }
-    internal StackPanel? CompactClaude { get; private set; }
+    private readonly Dictionary<ServiceKind, StackPanel> compactCells = new();
+    private readonly Dictionary<ServiceKind, Border> compactDividers = new();
+    internal StackPanel? CompactCodex => compactCells.GetValueOrDefault(ServiceKind.Codex);
+    internal StackPanel? CompactClaude => compactCells.GetValueOrDefault(ServiceKind.Claude);
+    internal StackPanel? CompactGemini => compactCells.GetValueOrDefault(ServiceKind.Gemini);
     private string? compactState;
     private const double CompactRing = 44;
+    internal static double CompactWidth(int services) => 330 + (services - 2) * 142;
 
     private void BuildCompactView()
     {
         var grid = new Grid { Margin = new Thickness(14, 10, 8, 10), Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.SizeAll, Visibility = Visibility.Collapsed };
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(17) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.MouseLeftButtonDown += DragWindow;
-        CompactCodex = new StackPanel { Orientation = Orientation.Horizontal };
-        CompactClaude = new StackPanel { Orientation = Orientation.Horizontal };
-        Grid.SetColumn(CompactClaude, 2);
-        var divider = new Border { Width = 1, Background = Brush("#E8E8E8"), Margin = new Thickness(0, 4, 0, 4), HorizontalAlignment = HorizontalAlignment.Center };
-        Grid.SetColumn(divider, 1);
-        grid.Children.Add(CompactCodex);
-        grid.Children.Add(divider);
-        grid.Children.Add(CompactClaude);
-        var expand = HeaderButton("↗", "상세 보기", 3, CompactClick, 19, new Thickness(6, 3, 6, 3));
+        // Per service: [divider][cell]. RenderCompact collapses the columns of services that are not shown.
+        foreach (var kind in ServiceChoice.All)
+        {
+            var divider = new Border { Width = 1, Background = Brush("#E8E8E8"), Margin = new Thickness(0, 4, 0, 4), HorizontalAlignment = HorizontalAlignment.Center };
+            var cell = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (var element in new FrameworkElement[] { divider, cell })
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+                Grid.SetColumn(element, grid.ColumnDefinitions.Count - 1);
+                grid.Children.Add(element);
+            }
+            compactDividers[kind] = divider;
+            compactCells[kind] = cell;
+        }
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var expand = HeaderButton("↗", "상세 보기", grid.ColumnDefinitions.Count - 1, CompactClick, 19, new Thickness(6, 3, 6, 3));
         expand.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(expand);
         DualCompact = grid;
@@ -44,17 +52,32 @@ public partial class MainWindow
 
     private void RenderCompact(DateTimeOffset now)
     {
-        if (DualCompact == null || CompactCodex == null || CompactClaude == null) return;
-        bool codexOld = IsStale(now), claudeOld = ClaudeStale(now);
-        var services = TaskbarHost.Services(snapshot, codexOld, claude, now, claudeOld);
+        if (DualCompact == null) return;
+        bool codexOld = IsStale(now);
+        var services = State(now).Services(now);
         string codexNote = error != null ? "갱신 실패" : snapshot == null ? "연결 중" : snapshot.Allowed == false ? "사용 제한" : codexOld ? "이전 값" : "";
-        string claudeNote = claude == null ? (claudePoller.LastError != null ? "연결 안 됨" : "확인 중") : claudeOld ? "이전 값" : "";
-        string Key(RingService s) => $"{s.Center}:{s.Stale}:{s.Warning}:{s.Shown?.Minutes}:{s.NoFiveHour}:{CompactLines(s, now).Item1}:{CompactLines(s, now).Item2}";
-        string state = string.Join("|", services.Select(Key)) + $"|{codexNote}|{claudeNote}";
+        string ReadingNote(ServiceReading? reading, bool old, string? failure) => reading == null ? (failure != null ? "연결 안 됨" : "확인 중") : old ? "이전 값" : "";
+        string Note(RingService s) => s.Kind switch
+        {
+            ServiceKind.Codex => codexNote,
+            ServiceKind.Claude => ReadingNote(claude, s.Stale, claudePoller.LastError),
+            _ => ReadingNote(gemini, s.Stale, geminiPoller.LastError),
+        };
+        string Key(RingService s) => $"{s.Short}:{Note(s)}:{s.Center}:{s.Stale}:{s.Warning}:{s.Shown?.Minutes}:{s.NoFiveHour}:{CompactLines(s, now).Item1}:{CompactLines(s, now).Item2}";
+        string state = string.Join("|", services.Select(Key));
         if (state == compactState) return;
         compactState = state;
-        FillCompact(CompactCodex, services[0], codexNote, now);
-        FillCompact(CompactClaude, services[1], claudeNote, now);
+        foreach (var kind in ServiceChoice.All)
+        {
+            var service = services.FirstOrDefault(s => s.Kind == kind);
+            var (cell, divider) = (compactCells[kind], compactDividers[kind]);
+            bool divided = service != null && service != services[0];
+            cell.Visibility = service == null ? Visibility.Collapsed : Visibility.Visible;
+            divider.Visibility = divided ? Visibility.Visible : Visibility.Collapsed;
+            DualCompact.ColumnDefinitions[Grid.GetColumn(cell)].Width = service == null ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            DualCompact.ColumnDefinitions[Grid.GetColumn(divider)].Width = new GridLength(divided ? 17 : 0);
+            if (service == null) cell.Children.Clear(); else FillCompact(cell, service, Note(service), now);
+        }
     }
 
     // Second line: which window the number is (5시간/주간) or 사용 불가; third line: time to that reset or to resuming.

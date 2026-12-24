@@ -62,6 +62,9 @@ public partial class MainWindow
         return new SettingsEntry[] {
             new("연결 및 자동 실행 설정…", OpenConnectionSettings),
             new("새로고침", () => _ = RefreshAsync()),
+#if DUAL
+            new("표시할 서비스", Children: ServiceEntries()),
+#endif
             new("작업표시줄 설정", Children: taskbar),
             new("별도 창 설정", Children: window),
             new("알림 설정", Children: notifications),

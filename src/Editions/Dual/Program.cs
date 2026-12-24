@@ -149,6 +149,7 @@ public static class Verification
             UsageHoverVerification.Run(Check);
             DesignVerification.Run(folder, Check);
             ClaudeVerification.Run(folder, Check);
+            ServiceVerification.Run(folder, Check);
             if (live) week = new UsageClient().ReadAsync().GetAwaiter().GetResult();
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var window = new MainWindow(true) { ShowActivated = false };
@@ -197,12 +198,12 @@ public static class Verification
                     }, "pro", 1, true, null, DateTimeOffset.Now);
                     TaskbarHost.SavePreview(Path.Combine(folder, "taskbar-150.png"), bars, null, false, 1.5f);
                     TaskbarHost.SavePreview(Path.Combine(folder, "taskbar-stale-150.png"), bars, null, true, 1.5f);
-                    var claudeFixture = new ClaudeReading(new[] { new Quota("claude", "Claude", 12, 300, DateTimeOffset.Now.AddMinutes(102)), new Quota("claude", "Claude", 54, 10080, DateTimeOffset.Now.AddDays(3)) }, DateTimeOffset.Now, "fixture");
+                    var claudeFixture = new ServiceReading(new[] { new Quota("claude", "Claude", 12, 300, DateTimeOffset.Now.AddMinutes(102)), new Quota("claude", "Claude", 54, 10080, DateTimeOffset.Now.AddDays(3)) }, DateTimeOffset.Now, "fixture");
                     window.SetSnapshot(dual);
                     window.SetClaude(claudeFixture);
                     Check(window.ExtraWindows.Children.Count == 4, "Claude windows are listed beside Codex buckets in the detail view");
                     var balanced = new Snapshot(new[] { new Quota("codex", "Codex", 0, 300, DateTimeOffset.Now.AddHours(3)), new Quota("codex", "Codex", 8, 10080, DateTimeOffset.Now.AddDays(6)) }, "prolite", 0, true, null, DateTimeOffset.Now);
-                    var claudeSample = new ClaudeReading(new[] { new Quota("claude", "Claude", 39, 300, DateTimeOffset.Now.AddMinutes(106)), new Quota("claude", "Claude", 18, 10080, DateTimeOffset.Now.AddDays(5)) }, DateTimeOffset.Now, "fixture");
+                    var claudeSample = new ServiceReading(new[] { new Quota("claude", "Claude", 39, 300, DateTimeOffset.Now.AddMinutes(106)), new Quota("claude", "Claude", 18, 10080, DateTimeOffset.Now.AddDays(5)) }, DateTimeOffset.Now, "fixture");
                     window.SetView(WindowView.Detail, false);
                     window.SetSnapshot(balanced);
                     window.SetClaude(claudeSample);
@@ -236,6 +237,8 @@ public static class Verification
                     await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
                     window.Capture(Path.Combine(folder, "detail-no-claude.png"));
                     Check(SectionText(window.ClaudeSection).Contains("—"), "missing Claude data shows dashes, never zero"); 
+                    await ServiceVerification.RunWindow(window, folder, balanced, claudeSample, Check);
+                    window.SetClaude(null);
                     string BarText(int row) => string.Concat(((System.Windows.Controls.Grid)window.SegmentRows.Children[row]).Children.OfType<System.Windows.Controls.TextBlock>().Single(n => (string?)n.Tag == "remaining").Inlines.OfType<System.Windows.Documents.Run>().Select(run => run.Text));
                     window.SetView(WindowView.Segmented, false);
                     window.SetSnapshot(bars);

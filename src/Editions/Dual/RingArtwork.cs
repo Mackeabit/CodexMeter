@@ -12,14 +12,20 @@ namespace CodexMeter;
 /// <paramref name="NoFiveHour"/> means Codex's response for this account carried no 5-hour window at all,
 /// which is different from a 5-hour value that is merely unknown. <paramref name="At"/> is the render time.
 /// </summary>
-internal sealed record RingService(string Short, Color Accent, Quota? FiveHour, Quota? Weekly, bool Stale, bool Warning, bool NoFiveHour = false, DateTimeOffset At = default)
+internal sealed record RingService(ServiceKind Kind, Quota? FiveHour, Quota? Weekly, bool Stale, bool Warning, bool NoFiveHour = false, DateTimeOffset At = default)
 {
-    // Codex emerald green, Claude terracotta orange: rings, dots, row tints and accent text on a dark taskbar.
+    // Codex emerald green, Claude terracotta orange, Gemini blue: rings, dots, row tints and accent text on a dark taskbar.
     public static readonly Color CodexAccent = Color.FromArgb(31, 175, 126);    // #1FAF7E
     public static readonly Color ClaudeAccent = Color.FromArgb(217, 119, 87);   // #D97757
+    public static readonly Color GeminiAccent = Color.FromArgb(91, 146, 245);   // #5B92F5
     // Darker tones of the same hues for accent text on a light taskbar and the white window (about 5:1).
     public static readonly Color CodexTextOnLight = Color.FromArgb(4, 120, 87);    // #047857
     public static readonly Color ClaudeTextOnLight = Color.FromArgb(164, 73, 44);  // #A4492C
+    public static readonly Color GeminiTextOnLight = Color.FromArgb(29, 88, 196);  // #1D58C4
+    public string Short => Kind.ToString();
+    public Color Accent => AccentOf(Kind);
+    public Color TextOnLight => Kind switch { ServiceKind.Codex => CodexTextOnLight, ServiceKind.Claude => ClaudeTextOnLight, _ => GeminiTextOnLight };
+    internal static Color AccentOf(ServiceKind kind) => kind switch { ServiceKind.Codex => CodexAccent, ServiceKind.Claude => ClaudeAccent, _ => GeminiAccent };
     /// <summary>The center number: the 5-hour window while it has anything left, otherwise the weekly window.</summary>
     public Quota? Shown => FiveHour is { Remaining: > 0 } ? FiveHour : Weekly ?? FiveHour;
     /// <summary>
@@ -35,6 +41,21 @@ internal sealed record RingService(string Short, Color Accent, Quota? FiveHour, 
     public bool IsShown(Quota? q) => q != null && ReferenceEquals(q, Shown);
 }
 
+/// <summary>Taskbar layouts from least to most detail. The meter uses the most detailed one that fits a free gap.</summary>
+internal enum MeterTier
+{
+    /// <summary>Rings and their center numbers only.</summary>
+    Rings,
+    /// <summary>Beside each ring: the window its number shows and a short countdown (3:12).</summary>
+    Token,
+    /// <summary>The same window with the time left in words (3시간 12분).</summary>
+    Brief,
+    /// <summary>Both windows with their percentages and short countdowns.</summary>
+    Short,
+    /// <summary>Both windows with their percentages and the time left in words.</summary>
+    Full,
+}
+
 internal static class RingArtwork
 {
     internal const double LowThreshold = 20;
@@ -45,7 +66,7 @@ internal static class RingArtwork
     internal const int TokenWidth = 31;
     internal const int ServiceGap = 6;
     internal const int RingGap = 4;
-    internal const int MinimumWidth = Pad + 2 * RingCell + RingGap + Pad;
+    internal const int MinimumWidth = Pad + 2 * RingCell + RingGap + Pad;   // two services, like PreferredWidth and WideWidth
     internal const int PreferredWidth = Pad + 2 * (RingCell + TokenGap + TokenWidth) + ServiceGap + Pad;
     // Full layout (the normal one): beside each ring, a 5시간 row and a 주간 row with remaining percent and the time
     // left until that reset ("6일 13시간", "4시간 17분"); the row behind the center number gets a service-colored dot
@@ -54,6 +75,32 @@ internal static class RingArtwork
     internal const int RowWidth = 160;   // time column 82 DIP: the longest time measured 74 here, 76.3 on the CI runner
     internal const int WideServiceGap = 9;
     internal const int WideWidth = Pad + 2 * (RingCell + RowGap + RowWidth) + WideServiceGap + Pad;
+    // Between the full rows and the token: the same two rows with a short countdown, then one window in words.
+    internal const int ShortRowWidth = 77 + 33;           // the full row's columns up to RowTimeX, then a countdown (31 at 100%, plus room for other font versions)
+    internal const int BriefWidth = 88;                   // "23시간 59분 후" measures 84 at 100%; the CI fonts run about 3% wider
+
+    internal static bool Rows(MeterTier tier) => tier >= MeterTier.Short;
+    /// <summary>Meter width in DIPs for a layout and number of services.</summary>
+    internal static int Width(MeterTier tier, int services) => 2 * Pad + services * Cell(tier) + (services - 1) * Gap(tier);
+    private static int Cell(MeterTier tier) => RingCell + tier switch
+    {
+        MeterTier.Full => RowGap + RowWidth,
+        MeterTier.Short => RowGap + ShortRowWidth,
+        MeterTier.Brief => TokenGap + BriefWidth,
+        MeterTier.Token => TokenGap + TokenWidth,
+        _ => 0,
+    };
+    private static int Gap(MeterTier tier) => tier switch { MeterTier.Rings => RingGap, MeterTier.Token => ServiceGap, _ => WideServiceGap };
+    /// <summary>The most detailed layout a meter of this size (DIPs) can hold; two rows also need their height.</summary>
+    internal static MeterTier TierFor(float width, float height, float scale, int services)
+    {
+        // One device pixel of slack: a layout width times a fractional scale may be rounded either way.
+        float slack = 1f / scale + .01f;
+        for (var tier = MeterTier.Full; tier > MeterTier.Rings; tier--)
+            if (width + slack >= Width(tier, services) && (!Rows(tier) || height + slack >= WideMinimumHeight)) return tier;
+        return MeterTier.Rings;
+    }
+
     // Two 16 DIP rows and the 2 DIP between them need 34 DIP. A 40 px taskbar at 100% leaves 36 DIP for the meter
     // (observed on the user's desktop), which is enough; only a smaller taskbar keeps the short token.
     internal const int WideMinimumHeight = 2 * 16 + 2;
@@ -86,8 +133,7 @@ internal static class RingArtwork
     }
 
     /// <summary>Accent text needs a darker tone on a light taskbar to keep about 4.5:1 contrast.</summary>
-    internal static Color TextAccent(RingService s, bool light) => !light ? s.Accent
-        : s.Accent.ToArgb() == RingService.CodexAccent.ToArgb() ? RingService.CodexTextOnLight : RingService.ClaudeTextOnLight;
+    internal static Color TextAccent(RingService s, bool light) => light ? s.TextOnLight : s.Accent;
 
     /// <summary>Uses the requested family when installed (Segoe UI Variable ships with Windows 11), otherwise Segoe UI.</summary>
     internal static Font Font(string family, float size, string fallback = "Segoe UI")
@@ -104,7 +150,7 @@ internal static class RingArtwork
     /// </summary>
     internal static Bitmap Render(int width, int height, float scale, RingService[] services, bool light, DateTimeOffset now, bool hover = false)
     {
-        if (width + .01f < MinimumWidth * scale) throw new ArgumentOutOfRangeException(nameof(width), "Both rings need their reserved width.");
+        if (width + 1.01f < Width(MeterTier.Rings, services.Length) * scale) throw new ArgumentOutOfRangeException(nameof(width), "Every ring needs its reserved width.");
         var bitmap = new Bitmap(Math.Max(1, width), Math.Max(1, height), System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bitmap);
         g.Clear(Color.FromArgb(1, 0, 0, 0));
@@ -127,25 +173,19 @@ internal static class RingArtwork
         float diameter = DesktopDiameter(h);
         float outerStroke = Math.Max(3, diameter * .1f), innerStroke = Math.Max(2.5f, diameter * .085f), ringGap = Math.Max(2f, diameter * .065f);
         float cy = h / 2;
-        // Full rows beside each ring; only when no space anywhere fits them, the short token; then rings only.
-        // One device pixel of slack: a tier width times a fractional scale may be rounded either way.
-        float slack = 1f / scale + .01f;
-        bool tall = h + slack >= WideMinimumHeight;
-        bool rows = tall && w + slack >= WideWidth;
-        bool tokens = !rows && w + slack >= PreferredWidth;
+        var tier = TierFor(w, h, scale, services.Length);
         for (int i = 0; i < services.Length; i++)
         {
             var s = services[i];
-            float start = rows ? Pad + i * (RingCell + RowGap + RowWidth + WideServiceGap)
-                : tokens ? Pad + i * (RingCell + TokenGap + TokenWidth + ServiceGap) : Pad + i * (RingCell + RingGap);
+            float start = Pad + i * (Cell(tier) + Gap(tier));
             float cx = start + RingCell / 2f;
             float outerR = (diameter - outerStroke) / 2, innerR = outerR - outerStroke / 2 - ringGap - innerStroke / 2;
             DrawRings(g, cx, cy, outerR, outerStroke, innerR, innerStroke, s, stale, light);
             string text = s.Center;
             TextArt.DrawCentered(g, scale, text, CenterFontSize(text, diameter), s.Warning || s.Alert ? Low : s.Stale ? stale : ink, cx, cy, InnerOpening(diameter));
-            if (rows) DrawRows(g, scale, start + RingCell + RowGap, cy, s, now, light, ink, stale);
-            else if (tokens && !s.Warning && s.Shown is Quota shown)
-                DrawToken(g, scale, start + RingCell + TokenGap, cy, shown, s, now, light, ink, stale);
+            if (Rows(tier)) DrawRows(g, scale, start + RingCell + RowGap, cy, s, now, light, ink, stale, words: tier == MeterTier.Full);
+            else if (tier != MeterTier.Rings && !s.Warning && s.Shown is Quota shown)
+                DrawToken(g, scale, start + RingCell + TokenGap, cy, shown, s, now, light, ink, stale, words: tier == MeterTier.Brief);
         }
         return bitmap;
     }
@@ -194,18 +234,23 @@ internal static class RingArtwork
 
     internal const string BlockedToken = "불가";
 
-    // Two short lines beside a ring (fallback when the full rows fit nowhere): which window the center number is
-    // (5시간 or 주간) and the time until its reset.
+    // Two short lines beside a ring (when two rows fit nowhere): which window the center number is (5시간 or 주간) and
+    // the time until its reset, in words when there is room.
     // A blocked service says 불가 and counts down to when it can be used again.
-    internal static (string Top, string Bottom) Token(RingService s, Quota shown, DateTimeOffset now) => s.Blocking is Quota blocking
-        ? (BlockedToken, ShortCountdown(blocking, now))
-        : (WindowName(shown), ShortCountdown(shown, now));
-
-    private static void DrawToken(Graphics g, float scale, float x, float cy, Quota q, RingService s, DateTimeOffset now, bool light, Color ink, Color stale)
+    internal static (string Top, string Bottom) Token(RingService s, Quota shown, DateTimeOffset now, bool words = false) => (s.Blocking, words) switch
     {
-        var (topText, bottomText) = Token(s, q, now);
-        TextArt.Draw(g, scale, topText, TextArt.Face.Text, 11, s.Stale ? stale : s.Alert ? Low : TextAccent(s, light), new RectangleF(x, cy - 15, TokenWidth, 14));
-        TextArt.Draw(g, scale, bottomText, TextArt.Face.Text, 12, s.Stale ? stale : ink, new RectangleF(x, cy + 1, TokenWidth, 15));
+        (Quota blocking, true) => ("사용 " + BlockedToken, LongCountdown(blocking, now) + " 후"),
+        (Quota blocking, false) => (BlockedToken, ShortCountdown(blocking, now)),
+        (null, true) => (WindowName(shown), LongCountdown(shown, now)),
+        _ => (WindowName(shown), ShortCountdown(shown, now)),
+    };
+
+    private static void DrawToken(Graphics g, float scale, float x, float cy, Quota q, RingService s, DateTimeOffset now, bool light, Color ink, Color stale, bool words)
+    {
+        var (topText, bottomText) = Token(s, q, now, words);
+        int width = words ? BriefWidth : TokenWidth;
+        TextArt.Draw(g, scale, topText, TextArt.Face.Text, 11, s.Stale ? stale : s.Alert ? Low : TextAccent(s, light), new RectangleF(x, cy - 15, width, 14));
+        TextArt.Draw(g, scale, bottomText, TextArt.Face.Text, 12, s.Stale ? stale : ink, new RectangleF(x, cy + 1, width, 15));
     }
 
     internal const int RowHeight = 16;
@@ -217,28 +262,29 @@ internal static class RingArtwork
     internal static Color LabelTone(bool light) => light ? Color.FromArgb(64, 64, 64) : Color.FromArgb(210, 210, 210);
     internal static Color TimeTone(bool light) => light ? Color.FromArgb(40, 40, 40) : Color.FromArgb(228, 228, 228);
 
-    internal static (string Label, string Value, string Time) RowText(RingService s, Quota? q, bool fiveHour, DateTimeOffset now)
+    internal static (string Label, string Value, string Time) RowText(RingService s, Quota? q, bool fiveHour, DateTimeOffset now, bool words = true)
     {
         string label = fiveHour ? "5시간" : "주간";
-        if (fiveHour && s.NoFiveHour && q == null) return (label, "없음", "주간 한도만");
+        if (fiveHour && s.NoFiveHour && q == null) return (label, "없음", words ? "주간 한도만" : "");
         if (q == null) return (label, "—", "");
         bool exhausted = q.Remaining <= 0 && !q.ResetPending(now);
-        string time = LongCountdown(q, now);
-        return (label, Math.Floor(q.Remaining).ToString("0", CultureInfo.InvariantCulture) + "%", exhausted ? time + " 후" : time);
+        string time = !words ? ShortCountdown(q, now) : exhausted ? LongCountdown(q, now) + " 후" : LongCountdown(q, now);
+        return (label, Math.Floor(q.Remaining).ToString("0", CultureInfo.InvariantCulture) + "%", time);
     }
 
     // Two rows (5h on top, 주 below) beside a ring. The shown row gets the service dot and a faint tint of its color;
     // an exhausted row is red. The taskbar version of the detail window's rows.
-    private static void DrawRows(Graphics g, float scale, float x, float cy, RingService s, DateTimeOffset now, bool light, Color ink, Color stale)
+    private static void DrawRows(Graphics g, float scale, float x, float cy, RingService s, DateTimeOffset now, bool light, Color ink, Color stale, bool words)
     {
+        int width = words ? RowWidth : ShortRowWidth;
         var muted = LabelTone(light);
         foreach (var (q, fiveHour, top) in new[] { (s.FiveHour, true, cy - RowHeight - 1f), (s.Weekly, false, cy + 1f) })
         {
-            var (label, value, time) = RowText(s, q, fiveHour, now);
+            var (label, value, time) = RowText(s, q, fiveHour, now, words);
             bool shown = !s.Warning && s.IsShown(q);
             bool exhausted = !s.Warning && q is { Remaining: <= 0 } && !q.ResetPending(s.At);
             bool low = !s.Warning && q != null && q.Remaining < LowThreshold;
-            var row = new RectangleF(x, top, RowWidth, RowHeight);
+            var row = new RectangleF(x, top, width, RowHeight);
             if (shown)
             {
                 using var tint = new SolidBrush(Color.FromArgb(light ? 44 : 62, s.Stale ? stale : s.Accent));
@@ -252,7 +298,7 @@ internal static class RingArtwork
             TextArt.Draw(g, scale, label, TextArt.Face.Text, RowTextSize, s.Stale ? stale : muted, new RectangleF(x + RowLabelX, top, RowLabelWidth, RowHeight));
             TextArt.Draw(g, scale, value, word ? TextArt.Face.Text : TextArt.Face.Number, word ? RowTextSize : RowValueSize, valueColor,
                 new RectangleF(x + RowLabelX + RowLabelWidth, top, RowValueRight - RowLabelX - RowLabelWidth, RowHeight), StringAlignment.Far);
-            TextArt.Draw(g, scale, time, TextArt.Face.Text, RowTextSize, s.Stale ? stale : exhausted ? Low : TimeTone(light), new RectangleF(x + RowTimeX, top, RowTimeWidth, RowHeight));
+            TextArt.Draw(g, scale, time, TextArt.Face.Text, RowTextSize, s.Stale ? stale : exhausted ? Low : TimeTone(light), new RectangleF(x + RowTimeX, top, width - RowTimeX, RowHeight));
         }
     }
 

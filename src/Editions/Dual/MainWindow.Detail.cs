@@ -11,7 +11,7 @@ using System.Windows.Shapes;
 namespace CodexMeter;
 
 /// <summary>
-/// Dual's detail window: Codex and Claude as two equal sections (ring, 5-hour and weekly rows),
+/// Dual's detail window: one equal section per shown service (ring, 5-hour and weekly rows),
 /// instead of the shared Codex-first layout. Built in code so Classic and Expanded keep their XAML.
 /// </summary>
 public partial class MainWindow
@@ -20,6 +20,9 @@ public partial class MainWindow
     internal int RefreshSeconds => prefs.IntervalSeconds;
     internal StackPanel? CodexSection { get; private set; }
     internal StackPanel? ClaudeSection { get; private set; }
+    internal StackPanel? GeminiSection { get; private set; }
+    private TextBlock? detailSubtitle;
+    private readonly System.Collections.Generic.Dictionary<ServiceKind, Border> detailDividers = new();
     internal TextBlock? DetailStateText { get; private set; }
     internal TextBlock? DetailUpdatedText { get; private set; }
     internal Border? DetailErrorPanel { get; private set; }
@@ -41,17 +44,27 @@ public partial class MainWindow
         header.MouseLeftButtonDown += DragWindow;
         var title = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         title.Children.Add(new TextBlock { Text = "사용량", FontSize = 17, FontWeight = FontWeights.SemiBold });
-        title.Children.Add(new TextBlock { Text = "Codex · Claude", FontSize = 12, Foreground = Brush(MutedText), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(8, 0, 0, 2) });
+        detailSubtitle = new TextBlock { FontSize = 12, Foreground = Brush(MutedText), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(8, 0, 0, 2) };
+        title.Children.Add(detailSubtitle);
         header.Children.Add(title);
         header.Children.Add(HeaderButton("···", "설정", 1, OpenSettings));
         header.Children.Add(HeaderButton("−", "트레이로 숨기기", 2, HideClick));
         panel.Children.Add(header);
 
-        CodexSection = new StackPanel { Margin = new Thickness(0, 18, 0, 0) };
-        panel.Children.Add(CodexSection);
-        panel.Children.Add(new Border { Height = 1, Background = Brush("#E8E8E8"), Margin = new Thickness(0, 16, 0, 16) });
-        ClaudeSection = new StackPanel();
-        panel.Children.Add(ClaudeSection);
+        var sections = new StackPanel { Margin = new Thickness(0, 18, 0, 0) };
+        panel.Children.Add(sections);
+        StackPanel Section(ServiceKind kind)
+        {
+            // The divider above a section; hidden for the first one shown.
+            detailDividers[kind] = new Border { Height = 1, Background = Brush("#E8E8E8"), Margin = new Thickness(0, 16, 0, 16) };
+            var section = new StackPanel();
+            sections.Children.Add(detailDividers[kind]);
+            sections.Children.Add(section);
+            return section;
+        }
+        CodexSection = Section(ServiceKind.Codex);
+        ClaudeSection = Section(ServiceKind.Claude);
+        GeminiSection = Section(ServiceKind.Gemini);
 
         detailErrorText = new TextBlock { Foreground = Brush("#333333"), TextWrapping = TextWrapping.Wrap, FontSize = 11 };
         DetailErrorPanel = new Border { Background = Brush("#F3F3F3"), BorderBrush = Brush("#D0D0D0"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(10), Margin = new Thickness(0, 14, 0, 0), Visibility = Visibility.Collapsed, Child = detailErrorText };
@@ -92,26 +105,44 @@ public partial class MainWindow
 
     private void RenderDetail(DateTimeOffset now)
     {
-        if (DetailPanel == null || CodexSection == null || ClaudeSection == null) return;
-        bool codexOld = IsStale(now), claudeOld = ClaudeStale(now);
-        var services = TaskbarHost.Services(snapshot, codexOld, claude, now, claudeOld);
+        if (DetailPanel == null || CodexSection == null || ClaudeSection == null || GeminiSection == null) return;
+        bool codexOld = IsStale(now), claudeOld = ClaudeStale(now), geminiOld = GeminiStale(now);
+        var shown = Shown;
+        var services = State(now).Services(now);
         string codexStatus = error != null ? "갱신 실패" : snapshot == null ? "연결 중" : snapshot.Allowed == false ? "사용 제한" : codexOld ? "이전 값" : $"{snapshot.Fetched.ToLocalTime():HH:mm} 확인";
-        string claudeStatus = claude == null ? (claudePoller.LastError != null ? "연결 안 됨" : "확인 중") : claudeOld ? "이전 값" : $"{claude.Updated.ToLocalTime():HH:mm} 확인";
+        string ReadingStatus(ServiceReading? reading, bool old, string? failure) => reading == null ? (failure != null ? "연결 안 됨" : "확인 중") : old ? "이전 값" : $"{reading.Updated.ToLocalTime():HH:mm} 확인";
+        string claudeStatus = ReadingStatus(claude, claudeOld, claudePoller.LastError), geminiStatus = ReadingStatus(gemini, geminiOld, geminiPoller.LastError);
         string? codexExtra = snapshot?.Resets is int count ? $"보관 리셋 {count}회" : null;
         string plan = (snapshot?.Plan is string p && p != "계정" ? p : "").ToUpperInvariant();
-        string errors = string.Join("\n", new[] { error, claude == null || claudeOld ? claudePoller.LastError : null }.Where(x => !string.IsNullOrEmpty(x)));
-        bool anyOld = error != null || codexOld || claudeOld;
-        string updated = $"{prefs.IntervalSeconds / 60}분마다 갱신 · Codex·Claude 함께";
-        string state = string.Join("|", services.Select(s => $"{s.Center}:{s.Stale}:{s.Warning}:{s.Shown?.Minutes}:{s.NoFiveHour}:{Row(s.Blocking, now)}:{Row(s.FiveHour, now)}:{Row(s.Weekly, now)}"))
-            + $"|{codexStatus}|{claudeStatus}|{codexExtra}|{plan}|{errors}|{anyOld}|{updated}";
+        string errors = string.Join("\n", new[] {
+            shown.HasFlag(ServiceKind.Codex) ? error : null,
+            shown.HasFlag(ServiceKind.Claude) && (claude == null || claudeOld) ? claudePoller.LastError : null,
+            shown.HasFlag(ServiceKind.Gemini) && (gemini == null || geminiOld) ? geminiPoller.LastError : null }.Where(x => !string.IsNullOrEmpty(x)));
+        bool codexFailed = shown.HasFlag(ServiceKind.Codex) && error != null;
+        bool anyOld = codexFailed || services.Any(s => s.Stale);
+        bool anyValue = services.Any(s => s.Shown != null);
+        string updated = $"{prefs.IntervalSeconds / 60}분마다 갱신 · {string.Join("·", ServiceChoice.Each(shown & ~ServiceKind.Gemini))}"
+            + (shown.HasFlag(ServiceKind.Gemini) ? $" (Gemini {GeminiInterval.TotalMinutes:0}분)" : shown == (ServiceKind.Codex | ServiceKind.Claude) ? " 함께" : "");
+        if (shown == ServiceKind.Gemini) updated = $"{GeminiInterval.TotalMinutes:0}분마다 갱신 · Gemini";
+        string state = string.Join("|", services.Select(s => $"{s.Short}:{s.Center}:{s.Stale}:{s.Warning}:{s.Shown?.Minutes}:{s.NoFiveHour}:{Row(s.Blocking, now)}:{Row(s.FiveHour, now)}:{Row(s.Weekly, now)}"))
+            + $"|{codexStatus}|{claudeStatus}|{geminiStatus}|{codexExtra}|{plan}|{errors}|{anyOld}|{updated}";
         if (state == detailState) return;
         detailState = state;
 
-        FillSection(CodexSection, services[0], plan, codexStatus, codexExtra, now);
-        FillSection(ClaudeSection, services[1], null, claudeStatus, claude == null ? "Claude Code CLI 로그인 후 표시됩니다" : null, now);
+        detailSubtitle!.Text = ServiceChoice.Names(shown);
+        foreach (var (kind, section, sectionPlan, status, note) in new[] {
+            (ServiceKind.Codex, CodexSection, plan, codexStatus, codexExtra),
+            (ServiceKind.Claude, ClaudeSection, null, claudeStatus, claude == null ? "Claude Code CLI 로그인 후 표시됩니다" : null),
+            (ServiceKind.Gemini, GeminiSection, null, geminiStatus, gemini == null ? "Antigravity CLI(agy) 로그인 후 표시됩니다" : null) })
+        {
+            var service = services.FirstOrDefault(s => s.Kind == kind);
+            section.Visibility = service == null ? Visibility.Collapsed : Visibility.Visible;
+            detailDividers[kind].Visibility = service == null || service == services[0] ? Visibility.Collapsed : Visibility.Visible;
+            if (service == null) section.Children.Clear(); else FillSection(section, service, sectionPlan, status, note, now);
+        }
         DetailErrorPanel!.Visibility = errors.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         detailErrorText!.Text = errors;
-        DetailStateText!.Text = error != null ? "갱신 실패" : anyOld ? "갱신 대기" : snapshot == null && claude == null ? "연결 중" : "동기화됨";
+        DetailStateText!.Text = codexFailed ? "갱신 실패" : anyOld ? "갱신 대기" : !anyValue ? "연결 중" : "동기화됨";
         detailStateDot!.Fill = Brush(anyOld ? "#777777" : "#333333");
         DetailUpdatedText!.Text = updated;
     }
